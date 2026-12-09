@@ -163,6 +163,52 @@ async def test_template_condition(hass):
     assert hass.states.get(group.entity_id).state == "on"
 
 
+def options_form(cond):
+    """Return a built-in condition written with its fields under `options`."""
+    fields = {key: value for key, value in cond.items() if key != "condition"}
+    return {"condition": cond["condition"], "options": fields}
+
+
+@pytest.mark.parametrize("form", [dict, options_form])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        state_condition(),
+        {"condition": "numeric_state", "entity_id": "sensor.level", "above": "5"},
+        {"condition": "template", "value_template": "{{ is_state('input_boolean.a', 'on') }}"},
+        {"condition": "time", "after": "00:00:00"},
+    ],
+)
+async def test_builtin_conditions_are_validated_before_compiling(hass, raw, form):
+    """Built-in conditions go through cv.CONDITION_SCHEMA, flat or with options.
+
+    Home Assistant's async_validate_condition_config only runs the platform
+    validation, so it must not be relied on to coerce values or move options.
+    """
+    hass.states.async_set("input_boolean.a", "on")
+    hass.states.async_set("sensor.level", "10")
+    with patch.object(
+        cond_helper,
+        "move_options_fields_to_top_level",
+        side_effect=lambda config, schema: config,
+        create=True,
+    ):
+        group = await add_group(hass, [form(raw)])
+    assert len(group._condition_checks) == 1
+    assert hass.states.get(group.entity_id).state == "on"
+
+
+async def test_invalid_builtin_condition_is_skipped(hass, caplog):
+    """A built-in condition failing schema validation does not break the group."""
+    hass.states.async_set("input_boolean.a", "on")
+    group = await add_group(
+        hass, [state_condition(), {"condition": "time", "after": "not a time"}]
+    )
+    assert len(group._condition_checks) == 1
+    assert hass.states.get(group.entity_id).state == "on"
+    assert "condition skipped (compile error): time" in caplog.text
+
+
 async def add_entry(hass, data):
     entry = ConfigEntry(
         domain=DOMAIN,

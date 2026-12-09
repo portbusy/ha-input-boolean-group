@@ -51,6 +51,9 @@ _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _UNAVAILABLE_STATES = frozenset({STATE_UNAVAILABLE, STATE_UNKNOWN})
+_OPTIONS_BUILT_INS = frozenset(
+    {"numeric_state", "state", "template", "time", "trigger"}
+)
 
 
 def _normalize_conditions(conditions: list[dict]) -> list[dict]:
@@ -132,6 +135,20 @@ def _legacy_state_condition(cond: dict) -> dict:
     return converted
 
 
+def _flatten_options(cond: dict) -> dict:
+    """Move the `options` of a built-in condition to the top level.
+
+    cv.CONDITION_SCHEMA only accepts `options` on these conditions in newer
+    Home Assistant versions. Target-based conditions keep their options.
+    Remove this once the minimum Home Assistant version includes
+    home-assistant/core#197544.
+    """
+    options = cond.get("options")
+    if cond.get("condition") not in _OPTIONS_BUILT_INS or not isinstance(options, dict):
+        return cond
+    return {**{k: v for k, v in cond.items() if k != "options"}, **options}
+
+
 async def _compile_condition_resilient(
     hass: HomeAssistant,
     cond: dict,
@@ -178,11 +195,12 @@ async def _compile_condition_resilient(
         return _not
 
     try:
-        # async_validate_condition_config mirrors what automations do before compiling:
-        # normalises entity_id to list, validates schema, loads device/platform handlers.
-        # This replaces our manual per-type normalisations for the compilation path.
+        # Mirror what automations do before compiling: cv.CONDITION_SCHEMA validates
+        # and coerces the static schema (entity_id, times, templates), then
+        # async_validate_condition_config runs the device/platform validation.
         validated = await cond_helper.async_validate_condition_config(
-            hass, _legacy_state_condition(cond)
+            hass,
+            cv.CONDITION_SCHEMA(_flatten_options(_legacy_state_condition(cond))),
         )
         prepared = _prepare_for_compile(hass, validated)
         check = await cond_helper.async_from_config(hass, prepared)
